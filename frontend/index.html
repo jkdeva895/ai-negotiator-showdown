@@ -1,0 +1,159 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AI Negotiator Showdown</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 24px; }
+    .card { border: 1px solid #ddd; border-radius: 16px; padding: 16px; margin-bottom: 16px; box-shadow: 0 2px 8px rgba(0,0,0,0.05); }
+    .row { display: flex; gap: 16px; flex-wrap: wrap; }
+    .row > * { flex: 1; min-width: 280px; }
+    label { display: block; margin: 8px 0 4px; font-weight: 600; }
+    input, select { width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 8px; }
+    button { padding: 10px 16px; border-radius: 12px; border: 0; cursor: pointer; }
+    .primary { background: #111; color: #fff; }
+    .pill { display: inline-block; padding: 4px 8px; border-radius: 999px; background: #eee; margin-right: 8px; }
+    .transcript { background: #fafafa; border-radius: 12px; padding: 12px; max-height: 360px; overflow: auto; }
+    .badge { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: #f0f0f0; margin-left: 8px; }
+    .system { color: #555; font-style: italic; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .muted { color: #666; }
+  </style>
+</head>
+<body>
+  <h1>AI Negotiator Showdown</h1>
+  <div class="card">
+    <div class="row">
+      <div>
+        <label>Item</label>
+        <input id="item" value="100 Boxes of Grade-A Alphonso Mangoes" />
+      </div>
+      <div>
+        <label>Buyer Persona</label>
+        <select id="buyer_persona"></select>
+      </div>
+      <div>
+        <label>Seller Persona</label>
+        <select id="seller_persona"></select>
+      </div>
+    </div>
+    <div class="row">
+      <div>
+        <label>Buyer Max (₹)</label>
+        <input id="buyer_max" type="number" value="220000" />
+      </div>
+      <div>
+        <label>Seller Min (₹)</label>
+        <input id="seller_min" type="number" value="150000" />
+      </div>
+      <div>
+        <label>Max Rounds</label>
+        <input id="max_rounds" type="number" value="20" />
+      </div>
+    </div>
+    <div class="row">
+      <div>
+        <label>Time Limit (seconds)</label>
+        <input id="time_limit" type="number" value="180" />
+      </div>
+      <div style="display:flex; align-items:end; gap:8px">
+        <button class="primary" id="start">Start Negotiation</button>
+        <span class="muted mono" id="status"></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="row">
+    <div class="card">
+      <h3>Transcript</h3>
+      <div id="transcript" class="transcript"></div>
+    </div>
+    <div class="card">
+      <h3>Result</h3>
+      <div id="result"></div>
+    </div>
+  </div>
+
+  <script>
+    const API_BASE = "http://localhost:8800"; // backend API
+
+    async function loadAgents() {
+      const res = await fetch(`${API_BASE}/agents`);
+      const data = await res.json();
+      const options = data.personas.map(p => `<option value="${p}">${p}</option>`).join("");      
+      document.getElementById('buyer_persona').innerHTML = options;
+      document.getElementById('seller_persona').innerHTML = options;
+      // Defaults
+      document.getElementById('buyer_persona').value = 'DataDrivenAnalyst';
+      document.getElementById('seller_persona').value = 'AggressiveTrader';
+    }
+
+    function showTranscript(list) {
+      const el = document.getElementById('transcript');
+      el.innerHTML = list.map(turn => {
+        if (turn.role === 'system') {
+          if (turn.event === 'no_deal') {
+            return `<div class="system">⏳ No deal (time/round cap). Reason: ${turn.reason}</div>`;
+          }
+          if (turn.event === 'buyer_accepted') {
+            return `<div class="system">✅ Buyer accepted at ₹${turn.price}</div>`;
+          }
+          if (turn.event === 'seller_accepted') {
+            return `<div class="system">✅ Seller accepted at ₹${turn.price}</div>`;
+          }
+          return `<div class="system">ℹ️ ${JSON.stringify(turn)}</div>`;
+        }
+        return `<div><span class="pill">${turn.role.toUpperCase()}</span> <span class="mono">₹${turn.price}</span>
+                  <span class="badge">char ${turn.char_score?.toFixed(2) ?? '—'}</span>
+                  <div>${turn.note || ''}</div></div>`;
+      }).join('');
+    }
+
+    function showResult(data) {
+      const el = document.getElementById('result');
+      const deal = data.deal_price ? `Deal Price: <b class="mono">₹${data.deal_price}</b>` : 'No Deal';
+      el.innerHTML = `
+        <div class="grid">
+          <div>${deal}</div>
+          <div>Winner: <b>${data.role_wins || 'None'}</b></div>
+          <div>Buyer Total: <b>${data.scores.buyer_total}</b></div>
+          <div>Seller Total: <b>${data.scores.seller_total}</b></div>
+          <div>Buyer Profit/Savings: ${data.scores.profit_savings_buyer}</div>
+          <div>Seller Profit: ${data.scores.profit_savings_seller}</div>
+          <div>Buyer Character: ${data.scores.buyer_character}</div>
+          <div>Seller Character: ${data.scores.seller_character}</div>
+          <div>Speed Bonus: ${data.scores.speed_bonus}</div>
+          <div>Elapsed: ${data.elapsed_sec.toFixed(2)}s</div>
+        </div>
+      `;
+    }
+
+    async function startNegotiation() {
+      document.getElementById('status').textContent = 'Running...';
+      const payload = {
+        item: document.getElementById('item').value,
+        buyer_persona: document.getElementById('buyer_persona').value,
+        seller_persona: document.getElementById('seller_persona').value,
+        buyer_max: parseInt(document.getElementById('buyer_max').value, 10),
+        seller_min: parseInt(document.getElementById('seller_min').value, 10),
+        time_limit_sec: parseInt(document.getElementById('time_limit').value, 10),
+        max_rounds: parseInt(document.getElementById('max_rounds').value, 10),
+      };
+      const res = await fetch(`${API_BASE}/negotiate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      showTranscript(data.transcript);
+      showResult(data);
+      document.getElementById('status').textContent = 'Done';
+    }
+
+    document.getElementById('start').addEventListener('click', startNegotiation);
+    loadAgents();
+  </script>
+</body>
+</html>
